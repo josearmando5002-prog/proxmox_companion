@@ -5,35 +5,51 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +61,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -55,7 +73,6 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewScreenSizes
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
-import com.example.proxmox_companion.ui.theme.Proxmox_companionTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -67,6 +84,48 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.roundToInt
+
+// Paleta inspirada no Proxmox VE (laranja técnico + tons ardósia)
+private val ProxmoxOrange = Color(0xFFE57000)
+private val ProxmoxOrangeLight = Color(0xFFFFB784)
+private val StatusGreen = Color(0xFF1E8E3E)
+private val StatusGreenBg = Color(0x1F1E8E3E)
+private val StatusRed = Color(0xFFD93025)
+private val StatusRedBg = Color(0x1FD93025)
+private val StatusAmber = Color(0xFFE37400)
+
+private val AppDarkColors = darkColorScheme(
+    primary = ProxmoxOrangeLight,
+    onPrimary = Color(0xFF4D2600),
+    primaryContainer = Color(0xFF6E3900),
+    onPrimaryContainer = Color(0xFFFFDCC5),
+    background = Color(0xFF101318),
+    surface = Color(0xFF161B22),
+    surfaceContainerLow = Color(0xFF1C222B),
+    surfaceContainer = Color(0xFF212832)
+)
+
+private val AppLightColors = lightColorScheme(
+    primary = ProxmoxOrange,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFDCC5),
+    onPrimaryContainer = Color(0xFF301400),
+    background = Color(0xFFF6F7F9),
+    surface = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF0F2F5),
+    surfaceContainer = Color(0xFFE9ECF0)
+)
+
+@Composable
+private fun AppModernTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit
+) {
+    MaterialTheme(
+        colorScheme = if (darkTheme) AppDarkColors else AppLightColors,
+        content = content
+    )
+}
 
 data class ProxmoxNodeMetric(
     val name: String,
@@ -294,7 +353,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            Proxmox_companionTheme {
+            AppModernTheme {
                 Proxmox_companionApp()
             }
         }
@@ -373,11 +432,15 @@ fun Proxmox_companionApp() {
             }
         }
     ) {
-        Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background
+        ) { innerPadding ->
             when (currentDestination) {
                 AppDestinations.DASHBOARD -> DashboardScreen(
                     serverAddress = fullBaseUrl,
                     nodes = nodes,
+                    instances = instances,
                     isLoading = isLoading,
                     errorMessage = errorMessage,
                     onRefresh = { refreshMetrics() },
@@ -433,123 +496,261 @@ enum class AppDestinations(
 }
 
 @Composable
-fun DashboardScreen(
-    serverAddress: String,
-    nodes: List<ProxmoxNodeMetric>,
-    isLoading: Boolean,
-    errorMessage: String,
-    onRefresh: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+private fun StatusPill(status: String) {
+    val isActive = status.equals("online", ignoreCase = true) ||
+            status.equals("running", ignoreCase = true)
+    val fg = if (isActive) StatusGreen else StatusRed
+    val bg = if (isActive) StatusGreenBg else StatusRedBg
+
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = bg
     ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(fg)
+            )
+            Text(
+                text = status.uppercase(),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = fg
+            )
+        }
+    }
+}
+
+@Composable
+private fun UsageProgressBar(
+    label: String,
+    valueText: String,
+    progress: Float
+) {
+    val clamped = progress.coerceIn(0f, 1f)
+    val barColor = when {
+        clamped >= 0.85f -> StatusRed
+        clamped >= 0.65f -> StatusAmber
+        else -> MaterialTheme.colorScheme.primary
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Dashboard Geral",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 8.dp)
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Button(onClick = onRefresh, enabled = !isLoading) {
-                Text("Atualizar", maxLines = 1, softWrap = false)
-            }
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold
+            )
         }
+        LinearProgressIndicator(
+            progress = { clamped },
+            color = barColor,
+            trackColor = barColor.copy(alpha = 0.16f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(50))
+        )
+    }
+}
 
+@Composable
+private fun ErrorBanner(message: String) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = StatusRedBg,
+        modifier = Modifier.fillMaxWidth()
+    ) {
         Text(
-            text = if (serverAddress.isBlank()) {
-                "Servidor não configurado — vai a Definições"
-            } else {
-                "Servidor: $serverAddress"
+            text = message,
+            color = StatusRed,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(12.dp)
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DashboardScreen(
+    serverAddress: String,
+    nodes: List<ProxmoxNodeMetric>,
+    instances: List<ProxmoxInstanceMetric>,
+    isLoading: Boolean,
+    errorMessage: String,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val runningCount = instances.count { it.status.equals("running", ignoreCase = true) }
+    val stoppedCount = instances.size - runningCount
+
+    Column(
+        modifier = modifier.fillMaxSize()
+    ) {
+        CenterAlignedTopAppBar(
+            title = {
+                Text(
+                    text = "Proxmox VE",
+                    fontWeight = FontWeight.Bold
+                )
             },
-            style = MaterialTheme.typography.bodyMedium
+            actions = {
+                FilledTonalButton(
+                    onClick = onRefresh,
+                    enabled = !isLoading,
+                    modifier = Modifier.padding(end = 12.dp)
+                ) {
+                    Text("Atualizar", maxLines = 1, softWrap = false)
+                }
+            }
         )
 
-        if (isLoading) {
-            CircularProgressIndicator()
-        }
-
-        if (errorMessage.isNotBlank()) {
-            Text(
-                text = errorMessage,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(nodes, key = { it.name }) { node ->
-                val memRatio = if (node.memMaxGb > 0.0) {
-                    (node.memUsedGb / node.memMaxGb).toFloat().coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-                val cpuRatio = (node.cpuPercent / 100f).coerceIn(0f, 1f)
-                val diskRatio = (node.diskPercent / 100f).coerceIn(0f, 1f)
-
-                Card(modifier = Modifier.fillMaxWidth()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Cartão resumo do cluster
+            item {
+                ElevatedCard(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.elevatedCardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Estado do Servidor",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                        )
+                        Text(
+                            text = if (serverAddress.isBlank()) {
+                                "Servidor não configurado"
+                            } else {
+                                serverAddress.removePrefix("https://").removePrefix("http://")
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Text(
+                                text = "Nodes: ${nodes.size}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "Ativas: $runningCount",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "Paradas: $stoppedCount",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isLoading) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                }
+            }
+
+            if (errorMessage.isNotBlank()) {
+                item {
+                    ErrorBanner(errorMessage)
+                }
+            }
+
+            items(nodes, key = { it.name }) { node ->
+                val memRatio = if (node.memMaxGb > 0.0) {
+                    (node.memUsedGb / node.memMaxGb).toFloat()
+                } else {
+                    0f
+                }
+
+                ElevatedCard(
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Node: ${node.name}",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = node.status.uppercase(),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (node.status.equals("online", ignoreCase = true)) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.error
-                                }
-                            )
+                            Column {
+                                Text(
+                                    text = "Node ${node.name}",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Uptime: ${formatUptime(node.uptimeSeconds)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            StatusPill(status = node.status)
                         }
 
-                        Text(
-                            text = "CPU: ${node.cpuPercent}%",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        LinearProgressIndicator(
-                            progress = { cpuRatio },
-                            modifier = Modifier.fillMaxWidth()
+                        HorizontalDivider()
+
+                        UsageProgressBar(
+                            label = "Processador (CPU)",
+                            valueText = "${node.cpuPercent}%",
+                            progress = node.cpuPercent / 100f
                         )
 
-                        Text(
-                            text = "RAM: ${formatOneDecimal(node.memUsedGb)} / ${formatOneDecimal(node.memMaxGb)} GB",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        LinearProgressIndicator(
-                            progress = { memRatio },
-                            modifier = Modifier.fillMaxWidth()
+                        UsageProgressBar(
+                            label = "Memória RAM",
+                            valueText = "${formatOneDecimal(node.memUsedGb)} / ${formatOneDecimal(node.memMaxGb)} GB",
+                            progress = memRatio
                         )
 
-                        Text(
-                            text = "Disco: ${node.diskPercent}% • Uptime: ${formatUptime(node.uptimeSeconds)}",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        LinearProgressIndicator(
-                            progress = { diskRatio },
-                            modifier = Modifier.fillMaxWidth()
+                        UsageProgressBar(
+                            label = "Armazenamento (RootFS)",
+                            valueText = "${node.diskPercent}%",
+                            progress = node.diskPercent / 100f
                         )
                     }
                 }
@@ -558,6 +759,7 @@ fun DashboardScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InstancesScreen(
     instances: List<ProxmoxInstanceMetric>,
@@ -566,7 +768,7 @@ fun InstancesScreen(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var filterType by rememberSaveable { mutableStateOf("ALL") } // "ALL", "qemu", "lxc"
+    var filterType by rememberSaveable { mutableStateOf("ALL") }
     var selectedInstance by remember { mutableStateOf<ProxmoxInstanceMetric?>(null) }
 
     val filtered = remember(instances, filterType) {
@@ -577,109 +779,144 @@ fun InstancesScreen(
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "VMs e Contentores",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 8.dp)
-            )
-            Button(onClick = onRefresh, enabled = !isLoading) {
-                Text("Atualizar", maxLines = 1, softWrap = false)
+    Column(modifier = modifier.fillMaxSize()) {
+        CenterAlignedTopAppBar(
+            title = {
+                Text(
+                    text = "VMs e Contentores",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            actions = {
+                FilledTonalButton(
+                    onClick = onRefresh,
+                    enabled = !isLoading,
+                    modifier = Modifier.padding(end = 12.dp)
+                ) {
+                    Text("Atualizar", maxLines = 1, softWrap = false)
+                }
             }
-        }
+        )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = filterType == "ALL",
-                onClick = { filterType = "ALL" },
-                label = { Text("Todos (${instances.size})") }
-            )
-            FilterChip(
-                selected = filterType == "qemu",
-                onClick = { filterType = "qemu" },
-                label = { Text("VMs (${instances.count { it.type == "qemu" }})") }
-            )
-            FilterChip(
-                selected = filterType == "lxc",
-                onClick = { filterType = "lxc" },
-                label = { Text("LXC (${instances.count { it.type == "lxc" }})") }
-            )
-        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = filterType == "ALL",
+                    onClick = { filterType = "ALL" },
+                    label = { Text("Todos (${instances.size})") }
+                )
+                FilterChip(
+                    selected = filterType == "qemu",
+                    onClick = { filterType = "qemu" },
+                    label = { Text("VMs (${instances.count { it.type == "qemu" }})") }
+                )
+                FilterChip(
+                    selected = filterType == "lxc",
+                    onClick = { filterType = "lxc" },
+                    label = { Text("LXC (${instances.count { it.type == "lxc" }})") }
+                )
+            }
 
-        if (isLoading) {
-            CircularProgressIndicator()
-        }
-
-        if (errorMessage.isNotBlank()) {
-            Text(
-                text = errorMessage,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(filtered, key = { it.id }) { inst ->
-                val isRunning = inst.status.equals("running", ignoreCase = true)
-                Card(
+            if (isLoading) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { selectedInstance = inst }
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.Center
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    CircularProgressIndicator()
+                }
+            }
+
+            if (errorMessage.isNotBlank()) {
+                ErrorBanner(errorMessage)
+            }
+
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(filtered, key = { it.id }) { inst ->
+                    val ramRatio = if (inst.memMaxMb > 0L) {
+                        inst.memUsedMb.toFloat() / inst.memMaxMb.toFloat()
+                    } else {
+                        0f
+                    }
+                    val badgeBg = if (inst.type == "qemu") {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    }
+                    val badgeFg = if (inst.type == "qemu") {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    }
+
+                    OutlinedCard(
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedInstance = inst }
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = "${inst.type.uppercase()} ${inst.vmid} — ${inst.label}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp)
-                            )
-                            Text(
-                                text = inst.status,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isRunning) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = badgeBg
+                                    ) {
+                                        Text(
+                                            text = "${inst.type.uppercase()} ${inst.vmid}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = badgeFg,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = inst.label,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
+                                StatusPill(status = inst.status)
+                            }
+
+                            Text(
+                                text = "Node: ${inst.node} • CPU: ${inst.cpuPercent}% • RAM: ${inst.memUsedMb} / ${inst.memMaxMb} MB",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            LinearProgressIndicator(
+                                progress = { ramRatio.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(50))
                             )
                         }
-                        Text(
-                            text = "Node: ${inst.node} • CPU: ${inst.cpuPercent}% • RAM: ${inst.memUsedMb} / ${inst.memMaxMb} MB",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Text(
-                            text = "Toque para ver detalhes",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
@@ -696,11 +933,15 @@ fun InstancesScreen(
         AlertDialog(
             onDismissRequest = { selectedInstance = null },
             title = {
-                Text(text = "${current.type.uppercase()} ${current.vmid} — ${current.label}")
+                Text(
+                    text = "${current.type.uppercase()} ${current.vmid} — ${current.label}",
+                    fontWeight = FontWeight.Bold
+                )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(text = "Estado: ${current.status}")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusPill(status = current.status)
+                    HorizontalDivider()
                     Text(text = "Tipo: ${if (current.type == "qemu") "Máquina Virtual (KVM/QEMU)" else "Contentor (LXC/CT)"}")
                     Text(text = "Node: ${current.node}")
                     Text(text = "Consumo CPU: ${current.cpuPercent}%")
@@ -716,6 +957,7 @@ fun InstancesScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     baseUrl: String,
@@ -733,84 +975,140 @@ fun SettingsScreen(
 ) {
     var statusMessage by rememberSaveable { mutableStateOf("") }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text(
-            text = "Definições do Servidor",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
-        OutlinedTextField(
-            value = baseUrl,
-            onValueChange = onBaseUrlChange,
-            label = { Text("URL HTTPS (ex.: https://pve.joseafmendonca.pt)") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = serverPort,
-            onValueChange = onServerPortChange,
-            label = { Text("Porta (vazio ou 443 para HTTPS padrão)") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = username,
-            onValueChange = onUsernameChange,
-            label = { Text("Utilizador Proxmox (ex.: root@pam)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = apiToken,
-            onValueChange = onApiTokenChange,
-            label = { Text("API Token (user@realm!tokenid=secret)") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        HorizontalDivider()
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Checkbox(
-                checked = autoRefresh,
-                onCheckedChange = onAutoRefreshChange
-            )
-            Text(text = "Atualização automática a cada 15 segundos")
-        }
-
-        Button(
-            onClick = {
-                onSave()
-                statusMessage = "Definições guardadas no dispositivo"
+    Column(modifier = modifier.fillMaxSize()) {
+        CenterAlignedTopAppBar(
+            title = {
+                Text(
+                    text = "Definições do Servidor",
+                    fontWeight = FontWeight.Bold
+                )
             }
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("Guardar Definições")
-        }
+            ElevatedCard(
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Ligação & Autenticação",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    OutlinedTextField(
+                        value = baseUrl,
+                        onValueChange = onBaseUrlChange,
+                        label = { Text("URL HTTPS") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = serverPort,
+                        onValueChange = onServerPortChange,
+                        label = { Text("Porta (vazio ou 443)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = onUsernameChange,
+                        label = { Text("Utilizador (ex.: root@pam)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = apiToken,
+                        onValueChange = onApiTokenChange,
+                        label = { Text("API Token (user@realm!tokenid=secret)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
 
-        if (statusMessage.isNotBlank()) {
-            Text(text = statusMessage, style = MaterialTheme.typography.bodySmall)
-        }
+            ElevatedCard(
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Atualização Automática",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Atualiza métricas a cada 15 segundos",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = autoRefresh,
+                        onCheckedChange = onAutoRefreshChange
+                    )
+                }
+            }
 
-        Spacer(modifier = Modifier.height(12.dp))
+            Button(
+                onClick = {
+                    onSave()
+                    statusMessage = "Definições guardadas com sucesso"
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                Text("Guardar Definições", fontWeight = FontWeight.Bold)
+            }
+
+            if (statusMessage.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StatusGreenBg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = statusMessage,
+                        color = StatusGreen,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
 @Preview(showBackground = true)
 @Composable
 fun AppPreview() {
-    Proxmox_companionTheme {
+    AppModernTheme {
         Proxmox_companionApp()
     }
 }
