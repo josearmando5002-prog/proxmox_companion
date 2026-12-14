@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,16 +16,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,12 +50,14 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.tooling.preview.PreviewScreenSizes
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import com.example.proxmox_companion.ui.theme.Proxmox_companionTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -70,8 +80,9 @@ data class ProxmoxNodeMetric(
 
 data class ProxmoxInstanceMetric(
     val id: String,
-    val name: String,
-    val type: String,
+    val vmid: String,
+    val label: String,
+    val type: String, // "qemu" ou "lxc"
     val node: String,
     val status: String,
     val cpuPercent: Int,
@@ -81,29 +92,50 @@ data class ProxmoxInstanceMetric(
 
 private const val PREFS_NAME = "proxmox_companion_prefs"
 private const val KEY_BASE_URL = "base_url"
+private const val KEY_PORT = "server_port"
+private const val KEY_USERNAME = "username"
 private const val KEY_API_TOKEN = "api_token"
 private const val KEY_AUTO_REFRESH = "auto_refresh"
 
+private data class SavedServerSettings(
+    val baseUrl: String,
+    val port: String,
+    val username: String,
+    val apiToken: String,
+    val autoRefresh: Boolean
+)
+
 private fun saveServerConfig(
     context: Context,
-    baseUrl: String,
-    apiToken: String,
-    autoRefresh: Boolean
+    settings: SavedServerSettings
 ) {
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
-        putString(KEY_BASE_URL, baseUrl.trim())
-        putString(KEY_API_TOKEN, apiToken.trim())
-        putBoolean(KEY_AUTO_REFRESH, autoRefresh)
+        putString(KEY_BASE_URL, settings.baseUrl.trim())
+        putString(KEY_PORT, settings.port.trim())
+        putString(KEY_USERNAME, settings.username.trim())
+        putString(KEY_API_TOKEN, settings.apiToken.trim())
+        putBoolean(KEY_AUTO_REFRESH, settings.autoRefresh)
     }
 }
 
-private fun loadServerConfig(context: Context): Triple<String, String, Boolean> {
+private fun loadServerConfig(context: Context): SavedServerSettings {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    val url = prefs.getString(KEY_BASE_URL, "https://pve.joseafmendonca.pt")
-        ?: "https://pve.joseafmendonca.pt"
-    val token = prefs.getString(KEY_API_TOKEN, "") ?: ""
-    val autoRefresh = prefs.getBoolean(KEY_AUTO_REFRESH, false)
-    return Triple(url, token, autoRefresh)
+    return SavedServerSettings(
+        baseUrl = prefs.getString(KEY_BASE_URL, "https://pve.joseafmendonca.pt")
+            ?: "https://pve.joseafmendonca.pt",
+        port = prefs.getString(KEY_PORT, "") ?: "",
+        username = prefs.getString(KEY_USERNAME, "") ?: "",
+        apiToken = prefs.getString(KEY_API_TOKEN, "") ?: "",
+        autoRefresh = prefs.getBoolean(KEY_AUTO_REFRESH, false)
+    )
+}
+
+private fun buildProxmoxBaseUrl(baseUrl: String, port: String): String {
+    val trimmedUrl = baseUrl.trim().removeSuffix("/")
+    val trimmedPort = port.trim()
+    if (trimmedUrl.isBlank()) return ""
+    if (trimmedPort.isBlank() || trimmedPort == "443") return trimmedUrl
+    return "$trimmedUrl:$trimmedPort"
 }
 
 private fun formatOneDecimal(value: Double): String {
@@ -111,6 +143,14 @@ private fun formatOneDecimal(value: Double): String {
     val whole = tenths / 10
     val frac = kotlin.math.abs(tenths % 10)
     return "$whole.$frac"
+}
+
+private fun formatUptime(seconds: Long): String {
+    if (seconds <= 0L) return "--"
+    val days = seconds / 86_400
+    val hours = (seconds % 86_400) / 3_600
+    val mins = (seconds % 3_600) / 60
+    return "${days}d ${hours}h ${mins}m"
 }
 
 private fun httpGetJson(urlString: String, apiToken: String): JSONObject {
@@ -137,12 +177,12 @@ private fun httpGetJson(urlString: String, apiToken: String): JSONObject {
 }
 
 private suspend fun fetchProxmoxClusterData(
-    baseUrl: String,
+    fullBaseUrl: String,
     apiToken: String
 ): Result<Pair<List<ProxmoxNodeMetric>, List<ProxmoxInstanceMetric>>> =
     withContext(Dispatchers.IO) {
         try {
-            val cleanBase = baseUrl.trim().removeSuffix("/")
+            val cleanBase = fullBaseUrl.trim().removeSuffix("/")
             val resourcesRoot = httpGetJson("$cleanBase/api2/json/cluster/resources", apiToken)
             val dataArray: JSONArray = resourcesRoot.optJSONArray("data") ?: JSONArray()
 
@@ -229,7 +269,8 @@ private suspend fun fetchProxmoxClusterData(
                         instances.add(
                             ProxmoxInstanceMetric(
                                 id = item.optString("id", "$instType/$vmid"),
-                                name = "${instType.uppercase()} $vmid — $labelName",
+                                vmid = vmid,
+                                label = labelName,
                                 type = instType,
                                 node = item.optString("node", "-"),
                                 status = item.optString("status", "unknown"),
@@ -247,14 +288,6 @@ private suspend fun fetchProxmoxClusterData(
             Result.failure(e)
         }
     }
-
-private fun formatUptime(seconds: Long): String {
-    if (seconds <= 0L) return "--"
-    val days = seconds / 86_400
-    val hours = (seconds % 86_400) / 3_600
-    val mins = (seconds % 3_600) / 60
-    return "${days}d ${hours}h ${mins}m"
-}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -274,26 +307,30 @@ fun Proxmox_companionApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val initialConfig = remember { loadServerConfig(context) }
+    val initial = remember { loadServerConfig(context) }
     var currentDestination by rememberSaveable { mutableStateOf(AppDestinations.DASHBOARD) }
-    var baseUrl by rememberSaveable { mutableStateOf(initialConfig.first) }
-    var apiToken by rememberSaveable { mutableStateOf(initialConfig.second) }
-    var autoRefresh by rememberSaveable { mutableStateOf(initialConfig.third) }
+    var baseUrl by rememberSaveable { mutableStateOf(initial.baseUrl) }
+    var serverPort by rememberSaveable { mutableStateOf(initial.port) }
+    var username by rememberSaveable { mutableStateOf(initial.username) }
+    var apiToken by rememberSaveable { mutableStateOf(initial.apiToken) }
+    var autoRefresh by rememberSaveable { mutableStateOf(initial.autoRefresh) }
 
     var isLoading by rememberSaveable { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf("") }
     val nodes = remember { mutableStateListOf<ProxmoxNodeMetric>() }
     val instances = remember { mutableStateListOf<ProxmoxInstanceMetric>() }
 
+    val fullBaseUrl = buildProxmoxBaseUrl(baseUrl, serverPort)
+
     fun refreshMetrics() {
-        if (baseUrl.isBlank()) {
+        if (fullBaseUrl.isBlank()) {
             errorMessage = "Configura o endereço do servidor em Definições."
             return
         }
         scope.launch {
             isLoading = true
             errorMessage = ""
-            val result = fetchProxmoxClusterData(baseUrl = baseUrl, apiToken = apiToken)
+            val result = fetchProxmoxClusterData(fullBaseUrl = fullBaseUrl, apiToken = apiToken)
             isLoading = false
             result.onSuccess { (fetchedNodes, fetchedInstances) ->
                 nodes.clear()
@@ -306,8 +343,15 @@ fun Proxmox_companionApp() {
         }
     }
 
-    LaunchedEffect(baseUrl, apiToken) {
-        if (baseUrl.isNotBlank()) {
+    LaunchedEffect(fullBaseUrl, apiToken) {
+        if (fullBaseUrl.isNotBlank()) {
+            refreshMetrics()
+        }
+    }
+
+    LaunchedEffect(autoRefresh, fullBaseUrl, apiToken) {
+        while (autoRefresh && fullBaseUrl.isNotBlank()) {
+            delay(15_000L)
             refreshMetrics()
         }
     }
@@ -332,7 +376,7 @@ fun Proxmox_companionApp() {
         Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
             when (currentDestination) {
                 AppDestinations.DASHBOARD -> DashboardScreen(
-                    baseUrl = baseUrl,
+                    serverAddress = fullBaseUrl,
                     nodes = nodes,
                     isLoading = isLoading,
                     errorMessage = errorMessage,
@@ -351,12 +395,25 @@ fun Proxmox_companionApp() {
                 AppDestinations.SETTINGS -> SettingsScreen(
                     baseUrl = baseUrl,
                     onBaseUrlChange = { baseUrl = it },
+                    serverPort = serverPort,
+                    onServerPortChange = { serverPort = it },
+                    username = username,
+                    onUsernameChange = { username = it },
                     apiToken = apiToken,
                     onApiTokenChange = { apiToken = it },
                     autoRefresh = autoRefresh,
                     onAutoRefreshChange = { autoRefresh = it },
                     onSave = {
-                        saveServerConfig(context, baseUrl, apiToken, autoRefresh)
+                        saveServerConfig(
+                            context,
+                            SavedServerSettings(
+                                baseUrl = baseUrl,
+                                port = serverPort,
+                                username = username,
+                                apiToken = apiToken,
+                                autoRefresh = autoRefresh
+                            )
+                        )
                         refreshMetrics()
                     },
                     modifier = Modifier.padding(innerPadding)
@@ -377,7 +434,7 @@ enum class AppDestinations(
 
 @Composable
 fun DashboardScreen(
-    baseUrl: String,
+    serverAddress: String,
     nodes: List<ProxmoxNodeMetric>,
     isLoading: Boolean,
     errorMessage: String,
@@ -398,18 +455,23 @@ fun DashboardScreen(
             Text(
                 text = "Dashboard Geral",
                 style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
             )
             Button(onClick = onRefresh, enabled = !isLoading) {
-                Text("Atualizar")
+                Text("Atualizar", maxLines = 1, softWrap = false)
             }
         }
 
         Text(
-            text = if (baseUrl.isBlank()) {
+            text = if (serverAddress.isBlank()) {
                 "Servidor não configurado — vai a Definições"
             } else {
-                "Servidor: $baseUrl"
+                "Servidor: $serverAddress"
             },
             style = MaterialTheme.typography.bodyMedium
         )
@@ -426,21 +488,69 @@ fun DashboardScreen(
             )
         }
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(nodes, key = { it.name }) { node ->
+                val memRatio = if (node.memMaxGb > 0.0) {
+                    (node.memUsedGb / node.memMaxGb).toFloat().coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                val cpuRatio = (node.cpuPercent / 100f).coerceIn(0f, 1f)
+                val diskRatio = (node.diskPercent / 100f).coerceIn(0f, 1f)
+
                 Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Node: ${node.name}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = node.status.uppercase(),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (node.status.equals("online", ignoreCase = true)) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                }
+                            )
+                        }
+
                         Text(
-                            text = "Node: ${node.name} • ${node.status}",
-                            fontWeight = FontWeight.SemiBold
+                            text = "CPU: ${node.cpuPercent}%",
+                            style = MaterialTheme.typography.bodyMedium
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { cpuRatio },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
                         Text(
-                            text = "CPU: ${node.cpuPercent}% | RAM: ${
-                                formatOneDecimal(node.memUsedGb)
-                            } / ${formatOneDecimal(node.memMaxGb)} GB | Disco: ${node.diskPercent}%"
+                            text = "RAM: ${formatOneDecimal(node.memUsedGb)} / ${formatOneDecimal(node.memMaxGb)} GB",
+                            style = MaterialTheme.typography.bodyMedium
                         )
-                        Text(text = "Uptime: ${formatUptime(node.uptimeSeconds)}")
+                        LinearProgressIndicator(
+                            progress = { memRatio },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Text(
+                            text = "Disco: ${node.diskPercent}% • Uptime: ${formatUptime(node.uptimeSeconds)}",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        LinearProgressIndicator(
+                            progress = { diskRatio },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }
@@ -456,6 +566,17 @@ fun InstancesScreen(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var filterType by rememberSaveable { mutableStateOf("ALL") } // "ALL", "qemu", "lxc"
+    var selectedInstance by remember { mutableStateOf<ProxmoxInstanceMetric?>(null) }
+
+    val filtered = remember(instances, filterType) {
+        when (filterType) {
+            "qemu" -> instances.filter { it.type == "qemu" }
+            "lxc" -> instances.filter { it.type == "lxc" }
+            else -> instances
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -468,13 +589,36 @@ fun InstancesScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "VMs e Contentores (LXC/CTs)",
+                text = "VMs e Contentores",
                 style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
             )
             Button(onClick = onRefresh, enabled = !isLoading) {
-                Text("Atualizar")
+                Text("Atualizar", maxLines = 1, softWrap = false)
             }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = filterType == "ALL",
+                onClick = { filterType = "ALL" },
+                label = { Text("Todos (${instances.size})") }
+            )
+            FilterChip(
+                selected = filterType == "qemu",
+                onClick = { filterType = "qemu" },
+                label = { Text("VMs (${instances.count { it.type == "qemu" }})") }
+            )
+            FilterChip(
+                selected = filterType == "lxc",
+                onClick = { filterType = "lxc" },
+                label = { Text("LXC (${instances.count { it.type == "lxc" }})") }
+            )
         }
 
         if (isLoading) {
@@ -490,21 +634,85 @@ fun InstancesScreen(
         }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(instances, key = { it.id }) { inst ->
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "${inst.name} (${inst.status})",
-                            fontWeight = FontWeight.SemiBold
-                        )
+            items(filtered, key = { it.id }) { inst ->
+                val isRunning = inst.status.equals("running", ignoreCase = true)
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { selectedInstance = inst }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${inst.type.uppercase()} ${inst.vmid} — ${inst.label}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
+                            )
+                            Text(
+                                text = inst.status,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isRunning) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
                         Text(
                             text = "Node: ${inst.node} • CPU: ${inst.cpuPercent}% • RAM: ${inst.memUsedMb} / ${inst.memMaxMb} MB",
                             style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            text = "Toque para ver detalhes",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
         }
+    }
+
+    val current = selectedInstance
+    if (current != null) {
+        val ramPct = if (current.memMaxMb > 0L) {
+            ((current.memUsedMb * 100) / current.memMaxMb).toInt()
+        } else {
+            0
+        }
+        AlertDialog(
+            onDismissRequest = { selectedInstance = null },
+            title = {
+                Text(text = "${current.type.uppercase()} ${current.vmid} — ${current.label}")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(text = "Estado: ${current.status}")
+                    Text(text = "Tipo: ${if (current.type == "qemu") "Máquina Virtual (KVM/QEMU)" else "Contentor (LXC/CT)"}")
+                    Text(text = "Node: ${current.node}")
+                    Text(text = "Consumo CPU: ${current.cpuPercent}%")
+                    Text(text = "Memória RAM: ${current.memUsedMb} / ${current.memMaxMb} MB ($ramPct%)")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedInstance = null }) {
+                    Text("Fechar")
+                }
+            }
+        )
     }
 }
 
@@ -512,6 +720,10 @@ fun InstancesScreen(
 fun SettingsScreen(
     baseUrl: String,
     onBaseUrlChange: (String) -> Unit,
+    serverPort: String,
+    onServerPortChange: (String) -> Unit,
+    username: String,
+    onUsernameChange: (String) -> Unit,
     apiToken: String,
     onApiTokenChange: (String) -> Unit,
     autoRefresh: Boolean,
@@ -524,6 +736,7 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -541,6 +754,21 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth()
         )
         OutlinedTextField(
+            value = serverPort,
+            onValueChange = onServerPortChange,
+            label = { Text("Porta (vazio ou 443 para HTTPS padrão)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = username,
+            onValueChange = onUsernameChange,
+            label = { Text("Utilizador Proxmox (ex.: root@pam)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
             value = apiToken,
             onValueChange = onApiTokenChange,
             label = { Text("API Token (user@realm!tokenid=secret)") },
@@ -548,6 +776,9 @@ fun SettingsScreen(
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth()
         )
+
+        HorizontalDivider()
+
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
@@ -556,8 +787,9 @@ fun SettingsScreen(
                 checked = autoRefresh,
                 onCheckedChange = onAutoRefreshChange
             )
-            Text(text = "Guardar preferência de atualização automática")
+            Text(text = "Atualização automática a cada 15 segundos")
         }
+
         Button(
             onClick = {
                 onSave()
@@ -566,9 +798,12 @@ fun SettingsScreen(
         ) {
             Text("Guardar Definições")
         }
+
         if (statusMessage.isNotBlank()) {
             Text(text = statusMessage, style = MaterialTheme.typography.bodySmall)
         }
+
+        Spacer(modifier = Modifier.height(12.dp))
     }
 }
 
